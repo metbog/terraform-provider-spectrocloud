@@ -3,6 +3,7 @@ package spectrocloud
 import (
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/spectrocloud/palette-sdk-go/api/models"
 	"github.com/spectrocloud/palette-sdk-go/client"
 
@@ -243,4 +244,289 @@ func TestFlattenMachinePoolConfigsCustomCloud(t *testing.T) {
 			assert.Equal(t, tt.expected, output)
 		})
 	}
+}
+
+func TestMachinePoolOrderInsensitivity(t *testing.T) {
+	// Test that individual machine pools produce consistent hashes
+	// This is the core of how TypeSet prevents order-only diffs
+	machinePool1 := map[string]interface{}{
+		"name":                    "pool-1",
+		"count":                   3,
+		"control_plane":           false,
+		"control_plane_as_worker": false,
+		"node_pool_config":        "config-yaml-1",
+	}
+
+	machinePool2 := map[string]interface{}{
+		"name":                    "pool-2",
+		"count":                   5,
+		"control_plane":           true,
+		"control_plane_as_worker": false,
+		"node_pool_config":        "config-yaml-2",
+	}
+
+	// Test that individual machine pools produce consistent hashes
+	hash1a := resourceMachinePoolCustomCloudHash(machinePool1)
+	hash1b := resourceMachinePoolCustomCloudHash(machinePool1)
+	hash2a := resourceMachinePoolCustomCloudHash(machinePool2)
+	hash2b := resourceMachinePoolCustomCloudHash(machinePool2)
+
+	// Same machine pool should always produce same hash
+	assert.Equal(t, hash1a, hash1b, "Same machine pool should produce consistent hash")
+	assert.Equal(t, hash2a, hash2b, "Same machine pool should produce consistent hash")
+
+	// Different machine pools should produce different hashes
+	assert.NotEqual(t, hash1a, hash2a, "Different machine pools should produce different hashes")
+
+	// Create two sets with same pools but different order using schema.NewSet
+	machinePoolSchema := resourceClusterCustomCloud().Schema["machine_pool"]
+
+	// First order: pool-1, pool-2
+	set1 := schema.NewSet(machinePoolSchema.Set, []interface{}{machinePool1, machinePool2})
+
+	// Second order: pool-2, pool-1 (reversed)
+	set2 := schema.NewSet(machinePoolSchema.Set, []interface{}{machinePool2, machinePool1})
+
+	// Both sets should be equal regardless of input order
+	assert.True(t, set1.Equal(set2), "Sets with same elements in different order should be equal")
+}
+
+func TestMachinePoolHashConsistency(t *testing.T) {
+	// Test that the same machine pool configuration always produces the same hash
+	machinePool := map[string]interface{}{
+		"name":                    "test-pool",
+		"count":                   3,
+		"control_plane":           false,
+		"control_plane_as_worker": false,
+		"node_pool_config":        "test-config-yaml",
+		"taints": []interface{}{
+			map[string]interface{}{
+				"key":    "test-key",
+				"value":  "test-value",
+				"effect": "NoSchedule",
+			},
+		},
+		"overrides": map[string]interface{}{
+			"replicas": "5",
+		},
+	}
+
+	hash1 := resourceMachinePoolCustomCloudHash(machinePool)
+	hash2 := resourceMachinePoolCustomCloudHash(machinePool)
+
+	assert.Equal(t, hash1, hash2, "Same machine pool configuration should always produce the same hash")
+}
+
+func TestMachinePoolHashDifferences(t *testing.T) {
+	// Test that different machine pool configurations produce different hashes
+	baseMachinePool := map[string]interface{}{
+		"name":                    "test-pool",
+		"count":                   3,
+		"control_plane":           false,
+		"control_plane_as_worker": false,
+		"node_pool_config":        "test-config-yaml",
+	}
+
+	// Create variations
+	tests := []struct {
+		name   string
+		modify func(map[string]interface{}) map[string]interface{}
+	}{
+		{
+			name: "different_name",
+			modify: func(mp map[string]interface{}) map[string]interface{} {
+				result := make(map[string]interface{})
+				for k, v := range mp {
+					result[k] = v
+				}
+				result["name"] = "different-pool"
+				return result
+			},
+		},
+		{
+			name: "different_count",
+			modify: func(mp map[string]interface{}) map[string]interface{} {
+				result := make(map[string]interface{})
+				for k, v := range mp {
+					result[k] = v
+				}
+				result["count"] = 5
+				return result
+			},
+		},
+		{
+			name: "different_control_plane",
+			modify: func(mp map[string]interface{}) map[string]interface{} {
+				result := make(map[string]interface{})
+				for k, v := range mp {
+					result[k] = v
+				}
+				result["control_plane"] = true
+				return result
+			},
+		},
+		{
+			name: "different_node_pool_config",
+			modify: func(mp map[string]interface{}) map[string]interface{} {
+				result := make(map[string]interface{})
+				for k, v := range mp {
+					result[k] = v
+				}
+				result["node_pool_config"] = "different-config-yaml"
+				return result
+			},
+		},
+		{
+			name: "added_overrides",
+			modify: func(mp map[string]interface{}) map[string]interface{} {
+				result := make(map[string]interface{})
+				for k, v := range mp {
+					result[k] = v
+				}
+				result["overrides"] = map[string]interface{}{
+					"replicas": "5",
+				}
+				return result
+			},
+		},
+	}
+
+	baseHash := resourceMachinePoolCustomCloudHash(baseMachinePool)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			modifiedPool := tt.modify(baseMachinePool)
+			modifiedHash := resourceMachinePoolCustomCloudHash(modifiedPool)
+
+			assert.NotEqual(t, baseHash, modifiedHash, "Different machine pool configurations should produce different hashes")
+		})
+	}
+}
+
+func TestMachinePoolSetBehaviorWithReordering(t *testing.T) {
+	// Test that demonstrates the fix for order-only diffs
+	// This simulates what happens when a user reorders machine pools in their config
+
+	machinePool1 := map[string]interface{}{
+		"name":                    "control-plane",
+		"count":                   3,
+		"control_plane":           true,
+		"control_plane_as_worker": false,
+		"node_pool_config":        "control-plane-config",
+	}
+
+	machinePool2 := map[string]interface{}{
+		"name":                    "worker-pool-1",
+		"count":                   5,
+		"control_plane":           false,
+		"control_plane_as_worker": false,
+		"node_pool_config":        "worker-config-1",
+	}
+
+	machinePool3 := map[string]interface{}{
+		"name":                    "worker-pool-2",
+		"count":                   2,
+		"control_plane":           false,
+		"control_plane_as_worker": false,
+		"node_pool_config":        "worker-config-2",
+	}
+
+	machinePoolSchema := resourceClusterCustomCloud().Schema["machine_pool"]
+
+	// Simulate original order in state
+	originalOrder := []interface{}{machinePool1, machinePool2, machinePool3}
+	originalSet := schema.NewSet(machinePoolSchema.Set, originalOrder)
+
+	// Simulate user reordering the same pools in config
+	reorderedOrder := []interface{}{machinePool3, machinePool1, machinePool2}
+	reorderedSet := schema.NewSet(machinePoolSchema.Set, reorderedOrder)
+
+	// The sets should be equal (no diff should be detected)
+	assert.True(t, originalSet.Equal(reorderedSet), "Sets with same machine pools in different order should be equal")
+
+	// Verify all elements are present in both sets
+	assert.Equal(t, len(originalSet.List()), len(reorderedSet.List()), "Both sets should have same number of elements")
+	assert.Equal(t, 3, len(originalSet.List()), "Should have 3 machine pools")
+
+	// Verify that individual machine pools can be found in both sets
+	for _, pool := range originalOrder {
+		assert.True(t, originalSet.Contains(pool), "Original set should contain pool")
+		assert.True(t, reorderedSet.Contains(pool), "Reordered set should contain pool")
+	}
+}
+
+func TestMachinePoolSetWithOverrides(t *testing.T) {
+	// Test that machine pools with overrides work correctly with TypeSet
+	machinePool := map[string]interface{}{
+		"name":                    "test-pool",
+		"count":                   3,
+		"control_plane":           false,
+		"control_plane_as_worker": false,
+		"node_pool_config":        "base-config",
+		"overrides": map[string]interface{}{
+			"replicas":     "5",
+			"instanceType": "large",
+		},
+	}
+
+	// Create two identical pools (should have same hash)
+	pool1 := make(map[string]interface{})
+	pool2 := make(map[string]interface{})
+
+	for k, v := range machinePool {
+		pool1[k] = v
+		pool2[k] = v
+	}
+
+	hash1 := resourceMachinePoolCustomCloudHash(pool1)
+	hash2 := resourceMachinePoolCustomCloudHash(pool2)
+
+	assert.Equal(t, hash1, hash2, "Identical machine pools with overrides should have same hash")
+
+	// Modify overrides and verify hash changes
+	pool2["overrides"] = map[string]interface{}{
+		"replicas":     "7", // Different value
+		"instanceType": "large",
+	}
+
+	hash3 := resourceMachinePoolCustomCloudHash(pool2)
+	assert.NotEqual(t, hash1, hash3, "Machine pools with different overrides should have different hashes")
+}
+
+func TestMachinePoolToCustomCloudWithSet(t *testing.T) {
+	// Test that toMachinePoolCustomCloud works correctly with data from TypeSet
+	machinePool := map[string]interface{}{
+		"name":                    "test-pool",
+		"count":                   3,
+		"control_plane":           false,
+		"control_plane_as_worker": true,
+		"node_pool_config":        "test-config-yaml",
+		"taints": []interface{}{
+			map[string]interface{}{
+				"key":    "test-key",
+				"value":  "test-value",
+				"effect": "NoSchedule",
+			},
+		},
+		"overrides": map[string]interface{}{
+			"replicas": "5",
+		},
+	}
+
+	result := toMachinePoolCustomCloud(machinePool)
+
+	assert.NotNil(t, result)
+	assert.NotNil(t, result.CloudConfig)
+	assert.NotNil(t, result.PoolConfig)
+
+	// Verify that the YAML config is processed correctly
+	assert.Equal(t, "test-config-yaml", result.CloudConfig.Values)
+
+	// Verify pool config
+	assert.False(t, result.PoolConfig.IsControlPlane)
+	assert.True(t, result.PoolConfig.UseControlPlaneAsWorker)
+
+	// Verify taints are processed
+	assert.NotNil(t, result.PoolConfig.Taints)
+	assert.Len(t, result.PoolConfig.Taints, 1)
 }

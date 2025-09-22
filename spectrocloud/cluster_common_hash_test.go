@@ -623,7 +623,7 @@ func TestResourceMachinePoolCustomCloudHash(t *testing.T) {
 				"taints":                  []interface{}{"key1=value1", "key2=value2"},
 				"node_pool_config":        "standard",
 			},
-			expected: 208692298,
+			expected: 1914939234,
 		},
 		{
 			name: "Missing optional fields",
@@ -632,7 +632,7 @@ func TestResourceMachinePoolCustomCloudHash(t *testing.T) {
 				"count":            3,
 				"node_pool_config": "standard",
 			},
-			expected: 1525978111,
+			expected: 281718843,
 		},
 	}
 

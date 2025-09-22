@@ -133,8 +133,9 @@ func resourceClusterCustomCloud() *schema.Resource {
 			},
 
 			"machine_pool": {
-				Type:        schema.TypeList,
+				Type:        schema.TypeSet,
 				Required:    true,
+				Set:         resourceMachinePoolCustomCloudHash,
 				Description: "The machine pool configuration for the cluster.",
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
@@ -356,25 +357,25 @@ func resourceClusterCustomCloudUpdate(ctx context.Context, d *schema.ResourceDat
 		log.Printf("[DEBUG] === MACHINE POOL CHANGE DETECTED ===")
 		oraw, nraw := d.GetChange("machine_pool")
 		if oraw == nil {
-			oraw = make([]interface{}, 0)
+			oraw = new(schema.Set)
 		}
 		if nraw == nil {
-			nraw = make([]interface{}, 0)
+			nraw = new(schema.Set)
 		}
 
-		os := oraw.([]interface{})
-		ns := nraw.([]interface{})
+		os := oraw.(*schema.Set)
+		ns := nraw.(*schema.Set)
 
-		log.Printf("[DEBUG] Old machine pools count: %d, New machine pools count: %d", len(os), len(ns))
+		log.Printf("[DEBUG] Old machine pools count: %d, New machine pools count: %d", len(os.List()), len(ns.List()))
 
 		osMap := make(map[string]interface{})
-		for _, mp := range os {
+		for _, mp := range os.List() {
 			machinePool := mp.(map[string]interface{})
 			osMap[machinePool["name"].(string)] = machinePool
 		}
 
 		nsMap := make(map[string]interface{})
-		for i, mp := range ns {
+		for i, mp := range ns.List() {
 			machinePoolResource := mp.(map[string]interface{})
 			log.Printf("[DEBUG] Processing machine pool %d: %+v", i, machinePoolResource)
 
@@ -448,7 +449,7 @@ func toCustomCloudCluster(c *client.V1Client, d *schema.ResourceData) (*models.V
 	customClusterConfig := toCustomClusterConfig(d)
 
 	machinePoolConfigs := make([]*models.V1CustomMachinePoolConfigEntity, 0)
-	for _, machinePool := range d.Get("machine_pool").([]interface{}) {
+	for _, machinePool := range d.Get("machine_pool").(*schema.Set).List() {
 		mp := toMachinePoolCustomCloud(machinePool)
 		machinePoolConfigs = append(machinePoolConfigs, mp)
 	}
@@ -1462,7 +1463,7 @@ func flattenMachinePoolConfigsCustomCloudWithOverrides(machinePools []*models.V1
 	}
 
 	// Get current machine pool configuration from state
-	currentMachinePools := d.Get("machine_pool").([]interface{})
+	currentMachinePools := d.Get("machine_pool").(*schema.Set).List()
 	currentMPMap := make(map[string]map[string]interface{})
 
 	for _, mp := range currentMachinePools {
